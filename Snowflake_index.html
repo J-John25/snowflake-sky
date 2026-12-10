@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Snowflake sky</title>
+<meta name="claude:search" content="A calm, full-screen toy where soft pastel snowflakes drift slowly down a winter night sky. Tap a muted snowflake and it quietly fades away; rare glowing flakes bloom into light, vibrant ones burst into a firework, snow angels fly up like shooting stars, and rainbow flakes split into six tiny coloured snowflakes. A meditative, child-friendly tap game, like a relaxing snowfall or bubble-popping toy.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: hushed, tender, a bedtime toy — almost no words.
+   IDEA: a snow globe at dusk; you reach in and touch the flakes.
+   PICTURE: the whole screen is the falling snow, drawn on canvas.
+   COLOUR and TYPE: deep indigo night (both themes), pastel flakes, rare glow/vivid accents; Quicksand.
+   LAYOUT: edge to edge canvas, one fading hint, one small sound button. */
+:root{color-scheme:dark;--ink:#eef0ff}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:#141634;color:var(--ink);font:16px/1.5 Quicksand,system-ui,sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:pointer}
+.hint{position:fixed;left:0;right:0;top:38%;text-align:center;pointer-events:none;transition:opacity 2s ease}
+.hint h1{font-weight:400;font-size:clamp(30px,6vw,50px);line-height:1.05;margin:0 0 10px;letter-spacing:.02em;text-shadow:0 0 24px #8fa0ff66}
+.hint p{margin:0;font-size:17px;opacity:.7}
+.hint.gone{opacity:0}
+button{position:fixed;right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));width:48px;height:48px;border-radius:50%;border:1px solid #ffffff30;background:#ffffff14;color:var(--ink);font:600 13px Quicksand,sans-serif;cursor:pointer;backdrop-filter:blur(6px)}
+button:focus-visible{outline:2px solid #c9d2ff;outline-offset:3px}
+button svg{width:22px;height:22px;vertical-align:middle}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Falling snowflakes. Tap them."></canvas>
+<div class="hint" id="hint"><h1>Snowflake sky</h1><p>Tap a snowflake</p></div>
+<button id="snd" aria-label="Sound on" title="Sound"></button>
+<script>
+{
+const cv=document.getElementById('c'),ctx=cv.getContext('2d'),hint=document.getElementById('hint'),snd=document.getElementById('snd');
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let W=0,H=0,DPR=1,bgCache=null;
+const rnd=(a,b)=>a+Math.random()*(b-a),pick=a=>a[Math.floor(Math.random()*a.length)];
+const hsl=(h,s,l,a=1)=>`hsla(${h},${s}%,${l}%,${a})`;
+
+// ---------- sound ----------
+let ac=null,soundOn=true;
+try{soundOn=localStorage.getItem('flakeSound')!=='off'}catch(e){}
+const icon=()=>{snd.innerHTML=soundOn?'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg>':'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 10l4 4M21 10l-4 4"/></svg>';snd.setAttribute('aria-label',soundOn?'Sound on':'Sound off')};
+icon();
+snd.addEventListener('click',e=>{soundOn=!soundOn;icon();try{localStorage.setItem('flakeSound',soundOn?'on':'off')}catch(err){}});
+function tone(freq,dur,vol,type='sine',delay=0){
+  if(!soundOn)return;
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+    const t=ac.currentTime+delay,o=ac.createOscillator(),g=ac.createGain();
+    o.type=type;o.frequency.setValueAtTime(freq,t);
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(vol,t+.02);g.gain.exponentialRampToValueAtTime(.0001,t+dur);
+    o.connect(g);g.connect(ac.destination);o.start(t);o.stop(t+dur+.05);
+  }catch(e){}
+}
+function noise(dur,vol,delay=0){
+  if(!soundOn)return;
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+    const t=ac.currentTime+delay,b=ac.createBuffer(1,ac.sampleRate*dur,ac.sampleRate),d=b.getChannelData(0);
+    for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/d.length,3);
+    const s=ac.createBufferSource(),g=ac.createGain(),f=ac.createBiquadFilter();
+    f.type='lowpass';f.frequency.value=1400;s.buffer=b;g.gain.value=vol;
+    s.connect(f);f.connect(g);g.connect(ac.destination);s.start(t);
+  }catch(e){}
+}
+const SCALE=[523.25,587.33,659.25,783.99,880,1046.5,1174.66];
+
+// ---------- snowflake art ----------
+function makeShape(){
+  const branches=[],nb=2+Math.floor(Math.random()*3);
+  for(let i=0;i<nb;i++)branches.push({at:rnd(.3,.85),len:rnd(.18,.42),ang:rnd(.45,1.0)});
+  return {branches,tipStyle:pick(['dot','fork','plain','diamond']),core:rnd(.12,.26)};
+}
+function drawFlakeArt(size,color,glowColor,shape){
+  const pad=glowColor?size*.6:4,dim=Math.ceil(size*2+pad*2),c=document.createElement('canvas');
+  c.width=c.height=Math.ceil(dim*DPR);
+  const g=c.getContext('2d');g.scale(DPR,DPR);g.translate(dim/2,dim/2);
+  const R=size,arms=6,{branches,tipStyle,core}=shape||makeShape();
+  g.strokeStyle=color;g.fillStyle=color;g.lineCap='round';g.lineJoin='round';
+  g.lineWidth=Math.max(1.4,R*.075);
+  if(glowColor){g.shadowColor=glowColor;g.shadowBlur=size*.45}
+  for(let a=0;a<arms;a++){
+    g.save();g.rotate(a*Math.PI/3);
+    g.beginPath();g.moveTo(0,0);g.lineTo(0,-R);
+    for(const b of branches){const y=-R*b.at,l=R*b.len*(1-b.at*.35);
+      g.moveTo(0,y);g.lineTo(Math.sin(b.ang)*l,y-Math.cos(b.ang)*l);
+      g.moveTo(0,y);g.lineTo(-Math.sin(b.ang)*l,y-Math.cos(b.ang)*l);}
+    if(tipStyle==='fork'){g.moveTo(0,-R*.88);g.lineTo(R*.1,-R*1.0);g.moveTo(0,-R*.88);g.lineTo(-R*.1,-R*1.0)}
+    g.stroke();
+    if(tipStyle==='dot'){g.beginPath();g.arc(0,-R,g.lineWidth*1.1,0,7);g.fill()}
+    if(tipStyle==='diamond'){g.beginPath();g.moveTo(0,-R*1.02);g.lineTo(R*.07,-R*.9);g.lineTo(0,-R*.78);g.lineTo(-R*.07,-R*.9);g.closePath();g.fill()}
+    g.restore();
+  }
+  g.beginPath();for(let a=0;a<6;a++){const t=a*Math.PI/3;g.lineTo(Math.sin(t)*R*core,-Math.cos(t)*R*core)}g.closePath();
+  g.globalAlpha=.55;g.fill();g.globalAlpha=1;g.stroke();
+  return {c,dim};
+}
+
+// ---------- flakes ----------
+const MUTED=[[350,38,82],[20,40,80],[45,42,82],[95,26,78],[150,28,78],[185,30,80],[210,36,82],[235,34,84],[265,30,84],[295,28,83],[330,32,84],[200,12,86]];
+const VIVID=[[340,95,62],[15,100,60],[48,100,58],[130,85,55],[175,95,50],[205,100,60],[270,95,68],[300,95,65]];
+const GLOW=[[48,100,80],[190,100,82],[300,100,85],[140,100,80],[20,100,82],[0,0,100]];
+const RAINBOW=[0,30,55,130,210,275];
+let flakes=[],dust=[],parts=[],blooms=[],comets=[],flash=0,tapped=false;
+
+// rainbow 1 in 60, snow angel 1 in 40, vivid 1 in 20, glow about 1 in 11
+function makeFlake(top){
+  const r=Math.random(),kind=r<1/60?'rainbow':r<1/60+1/40?'angel':r<.092?'vivid':r<.182?'glow':'muted';
+  const depth=kind==='rainbow'||kind==='angel'?rnd(.85,1):rnd(.55,1),base=Math.min(W,H)*.035+8;
+  let size=base*rnd(.8,1.6)*depth;if(kind!=='muted')size*=1.2;if(kind==='rainbow'||kind==='angel')size=Math.max(size,base*1.5);
+  const hue=kind==='angel'?[50,100,100]:kind==='rainbow'?[0,100,65]:pick(kind==='vivid'?VIVID:kind==='glow'?GLOW:MUTED);
+  const col=hsl(hue[0],hue[1],hue[2],kind==='muted'?.88:1);
+  let art,arts=null;
+  if(kind==='rainbow'){const sh=makeShape();arts=Array.from({length:12},(_,i)=>drawFlakeArt(size,hsl(i*30,100,68),hsl(i*30,100,60),sh));art=arts[0]}
+  else if(kind==='angel')art=drawFlakeArt(size,'#ffffff','rgba(255,250,225,.95)');
+  else art=drawFlakeArt(size,col,kind==='muted'?null:kind==='glow'?hsl(hue[0],100,75):hsl(hue[0],100,60));
+  // best-candidate placement: try several spots, keep the one farthest from other flakes
+  let bx=rnd(0,W),by=top?rnd(-H*.3,H*.9):-size*2-rnd(0,40),bd=-1;
+  for(let i=0;i<14;i++){
+    const x=rnd(size,W-size),y=top?rnd(H*.05,H*.75):-size*2-rnd(0,60);
+    let m=1e9;for(const o of flakes){if(o.dying)continue;let d=Math.hypot(o.x-x,(o.y-y)*(top?1:.6));if(kind!=='muted'&&o.kind!=='muted')d*=.45;if(d<m)m=d}
+    if(m>bd){bd=m;bx=x;by=y}
+  }
+  return {kind,hue,size,art,arts,x:bx,y:by,vx:0,
+    vy:rnd(31,34.5)*(.85+.15*depth),sway:rnd(10,32),swf:rnd(.15,.45),ph:rnd(0,7),rot:rnd(0,7),vr:rnd(-.35,.35),depth,t:0,dying:0};
+}
+const MIN_FLAKES=3,MAX_FLAKES=5;
+
+// ---------- snow that slowly piles up on the ground ----------
+// base rises very slowly (about a quarter of the screen in 12 minutes); landed flakes add soft lumps
+const COL=8;let snowBase=0,lumps=new Float32Array(2),snowT=0;
+function snowAt(x){const i=Math.max(0,Math.min(lumps.length-1,Math.round(x/COL)));return snowBase+lumps[i]}
+function addLump(x,amt){const c=Math.round(x/COL),w=7;
+  for(let k=-w*2;k<=w*2;k++){const i=c+k;if(i<0||i>=lumps.length)continue;lumps[i]=Math.min(H*.12,lumps[i]+amt*Math.exp(-(k*k)/(2*w*w)))}}
+function updateSnow(dt){
+  snowBase=Math.min(H*.3,snowBase+dt*H*.25/720);
+  snowT+=dt;if(snowT>.25){snowT=0;const n=lumps.length,c=lumps.slice();for(let i=1;i<n-1;i++)lumps[i]=c[i]*.9+(c[i-1]+c[i+1])*.05}
+}
+function drawSnow(now){
+  const top=H-snowBase-H*.02;
+  const gr=ctx.createLinearGradient(0,top-H*.12,0,H);gr.addColorStop(0,'#f4f3ff');gr.addColorStop(.5,'#dcdbf6');gr.addColorStop(1,'#b9b8e6');
+  ctx.fillStyle=gr;ctx.beginPath();ctx.moveTo(0,H);
+  for(let i=0;i<lumps.length;i++){const x=i*COL,h=snowAt(x)+Math.sin(x/W*Math.PI*3+1)*Math.min(12,snowBase*.25)+Math.sin(x/97)*Math.min(4,snowBase*.08);ctx.lineTo(x,H-h)}
+  ctx.lineTo(W,H);ctx.closePath();ctx.globalAlpha=Math.min(1,snowBase/(H*.03));ctx.fill();
+  ctx.strokeStyle='rgba(255,255,255,.8)';ctx.lineWidth=1.5;ctx.stroke();
+  // a few sparkles on the snow surface
+  if(snowBase>H*.04){ctx.fillStyle='#fff';for(let i=0;i<lumps.length;i+=9){const tw=Math.sin(now/700+i*1.7);if(tw>.85){const x=i*COL;ctx.globalAlpha=(tw-.85)*6;ctx.beginPath();ctx.arc(x,H-snowAt(x)+6+(i%5)*3,1.3,0,7);ctx.fill()}}}
+  ctx.globalAlpha=1;
+}
+
+function resize(){
+  DPR=Math.min(2,window.devicePixelRatio||1);W=innerWidth;H=innerHeight;
+  cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0);
+  bgCache=document.createElement('canvas');bgCache.width=cv.width;bgCache.height=cv.height;
+  const b=bgCache.getContext('2d');b.scale(DPR,DPR);
+  const gr=b.createLinearGradient(0,0,0,H);gr.addColorStop(0,'#10122e');gr.addColorStop(.55,'#232659');gr.addColorStop(1,'#3d3a74');
+  b.fillStyle=gr;b.fillRect(0,0,W,H);
+  const moon=b.createRadialGradient(W*.82,H*.16,0,W*.82,H*.16,Math.min(W,H)*.5);
+  moon.addColorStop(0,'#b9c3ff33');moon.addColorStop(1,'#b9c3ff00');b.fillStyle=moon;b.fillRect(0,0,W,H);
+  for(let i=0;i<W*H/5000;i++){b.fillStyle=`rgba(255,255,255,${rnd(.08,.45)})`;b.beginPath();b.arc(rnd(0,W),rnd(0,H*.7),rnd(.3,1.1),0,7);b.fill()}
+  // snowy hills
+  const hill=(y0,amp,col)=>{b.fillStyle=col;b.beginPath();b.moveTo(0,H);for(let x=0;x<=W;x+=12)b.lineTo(x,H-y0+Math.sin(x/W*Math.PI*2+amp)*amp*14+Math.sin(x/W*9+amp*3)*6);b.lineTo(W,H);b.fill()};
+  hill(H*.13,1.3,'#5a5996');hill(H*.08,2.1,'#7c7bb8');hill(H*.045,.7,'#a7a8da');
+  flakes=flakes.filter(f=>f.x<W+50);
+  if(!flakes.length)for(let i=0;i<4;i++)flakes.push(makeFlake(true));
+  {const n=Math.ceil(W/COL)+1,old=lumps,nl=new Float32Array(n);for(let i=0;i<n;i++)nl[i]=old[Math.min(old.length-1,Math.floor(i*old.length/n))]||0;lumps=nl}
+  dust=Array.from({length:Math.round(W*H/9000)},()=>({x:rnd(0,W),y:rnd(0,H),r:rnd(.6,1.8),v:rnd(6,14),p:rnd(0,7)}));
+}
+
+// ---------- effects ----------
+function puff(f){
+  const [h,s,l]=f.hue;
+  for(let i=0;i<14;i++){const a=rnd(0,7),sp=rnd(10,45);
+    parts.push({x:f.x,y:f.y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,g:-4,drag:.96,life:rnd(.8,1.4),age:0,r:rnd(1.2,2.6),h,s,l,glow:false})}
+  tone(pick(SCALE),.9,.06,'sine');
+}
+function bloom(f){
+  const [h]=f.hue;
+  blooms.push({x:f.x,y:f.y,h,age:0,life:1.2,max:Math.max(W,H)*.55,rot:rnd(0,7)});
+  flash=Math.max(flash,.35);
+  for(let i=0;i<70;i++){const a=rnd(0,7),sp=rnd(30,220);
+    parts.push({x:f.x,y:f.y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,g:-6,drag:.95,life:rnd(1.4,2.8),age:0,r:rnd(1,3),h,s:100,l:rnd(78,95),glow:true,tw:true})}
+  [0,.12,.24,.36].forEach((d,i)=>tone(SCALE[(i*2)%SCALE.length]*2,1.8,.05,'triangle',d));
+}
+function burst(x,y,h,n,scale){
+  const h2=(h+pick([40,180,-40]))%360;
+  for(let i=0;i<n;i++){const a=i/n*Math.PI*2+rnd(-.05,.05),sp=rnd(.55,1)*scale;
+    parts.push({x,y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,g:70,drag:.975,life:rnd(1.6,2.6),age:0,r:rnd(1.4,2.6),h:Math.random()<.75?h:h2,s:100,l:rnd(58,72),glow:true,trail:true,px:x,py:y,tw:Math.random()<.4})}
+}
+function firework(f){
+  const [h]=f.hue,S=Math.max(W,H);
+  // jingle: quick rising sparkle, then soft twinkles as the glitter falls
+  [1046.5,1318.5,1568,2093].forEach((fq,i)=>tone(fq,.9,.05,'triangle',i*.07));
+  for(let i=0;i<7;i++)tone(pick([2093,2349.3,2637,3136,3520]),.6,.022,'sine',.4+i*rnd(.12,.2));
+  // outer ring, then a smaller inner ring in a second colour
+  burst(f.x,f.y,h,260,S*.75);
+  const h2=(h+180)%360;
+  for(let i=0;i<120;i++){const a=i/120*Math.PI*2,sp=rnd(.85,1)*S*.38;
+    parts.push({x:f.x,y:f.y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,g:60,drag:.972,life:rnd(1.8,2.6),age:0,r:rnd(1.6,2.8),h:h2,s:100,l:68,glow:true,trail:true,tw:true})}
+  // golden glitter that hangs and twinkles as it drifts down
+  for(let i=0;i<160;i++){const a=rnd(0,7),sp=rnd(.1,.9)*S*.55;
+    parts.push({x:f.x,y:f.y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,g:35,drag:.955,life:rnd(2.6,4),age:0,r:rnd(1,2),h:45,s:100,l:rnd(75,92),glow:true,tw:true})}
+}
+
+function angel(f){
+  comets.push({x:f.x,y:f.y,vx:rnd(-60,60),vy:-(f.y+80)/1.3,age:0,life:1.6,size:f.size});
+  flash=Math.max(flash,.12);
+  if(soundOn){try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+    const t=ac.currentTime,o=ac.createOscillator(),g=ac.createGain();
+    o.type='sine';o.frequency.setValueAtTime(520,t);o.frequency.exponentialRampToValueAtTime(1900,t+1.2);
+    g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.035,t+.1);g.gain.exponentialRampToValueAtTime(.0001,t+1.4);
+    o.connect(g);g.connect(ac.destination);o.start(t);o.stop(t+1.5)}catch(e){}}
+  [783.99,987.77,1174.66,1567.98,1975.5].forEach((fq,i)=>tone(fq,1.2,.04,'triangle',.1+i*.16));
+}
+function rainbow(f){
+  const S=Math.min(W,H),base=Math.min(W,H)*.035+8;
+  RAINBOW.forEach((h,i)=>{
+    const a=-Math.PI/2+i*Math.PI/3,sp=rnd(1.7,1.95)*S,sz=base*.85;
+    flakes.push({kind:'mini',hue:[h,100,66],size:sz,art:drawFlakeArt(sz,hsl(h,100,68),hsl(h,100,60)),arts:null,
+      x:f.x,y:f.y,vx:Math.cos(a)*sp,vy0:12,vy:Math.sin(a)*sp,sway:rnd(8,18),swf:rnd(.2,.4),ph:rnd(0,7),rot:rnd(0,7),vr:rnd(-.6,.6),depth:1,t:0,dying:0,dx:0});
+  });
+  for(let i=0;i<90;i++){const a=rnd(0,7),sp=rnd(40,260);
+    parts.push({x:f.x,y:f.y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,g:20,drag:.95,life:rnd(1,2),age:0,r:rnd(1,2.4),h:pick(RAINBOW),s:100,l:72,glow:true,tw:true})}
+  RAINBOW.forEach((h,i)=>tone([523.25,587.33,659.25,783.99,880,1046.5][i],1.1,.045,'triangle',i*.09));
+}
+function miniPop(f){
+  const [h]=f.hue;
+  for(let i=0;i<26;i++){const a=rnd(0,7),sp=rnd(30,120);
+    parts.push({x:f.x,y:f.y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,g:10,drag:.95,life:rnd(.8,1.5),age:0,r:rnd(1,2.2),h,s:100,l:72,glow:true,tw:true})}
+  tone(pick(SCALE)*2,.8,.045,'triangle');
+}
+
+// ---------- input ----------
+function tap(e){
+  const r=cv.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
+  let best=null,bd=1e9;
+  for(const f of flakes){if(f.dying)continue;const d=Math.hypot(f.x-x,f.y-y),hit=Math.max(f.size*1.15,26);if(d<hit&&d-hit<bd){bd=d-hit;best=f}}
+  if(!best)return;
+  if(!tapped){tapped=true;hint.classList.add('gone')}
+  best.dying=1;
+  ({muted:puff,glow:bloom,vivid:firework,angel,rainbow,mini:miniPop})[best.kind](best);
+  if(navigator.vibrate&&best.kind!=='muted'){try{navigator.vibrate(best.kind==='vivid'||best.kind==='rainbow'?30:15)}catch(err){}}
+}
+cv.addEventListener('pointerdown',tap);
+setTimeout(()=>{if(!tapped)hint.classList.add('gone')},9000);
+
+// ---------- loop ----------
+let last=performance.now(),spawnT=0;
+function frame(now){
+  const dt=Math.min(.05,(now-last)/1000);last=now;
+  ctx.globalCompositeOperation='source-over';
+  ctx.drawImage(bgCache,0,0,W,H);
+  // background dust
+  ctx.fillStyle='rgba(255,255,255,.35)';
+  for(const d of dust){d.y+=d.v*dt;d.x+=Math.sin(now/1500+d.p)*.15;if(d.y>H){d.y=-4;d.x=rnd(0,W)}ctx.beginPath();ctx.arc(d.x,d.y,d.r,0,7);ctx.fill()}
+  // flakes
+  // keep 3 to 5 flakes in the sky (the rainbow's tiny flakes are extra)
+  spawnT-=dt;const live=flakes.filter(f=>!f.dying&&f.kind!=='mini'&&f.y<H*.85).length;
+  if(live<MIN_FLAKES&&spawnT>1)spawnT=rnd(.3,1);
+  if(spawnT<=0&&live<MAX_FLAKES){flakes.push(makeFlake(false));spawnT=H/32/MAX_FLAKES*rnd(.6,.9)}
+  // gentle push apart: flakes that drift too close slowly ease away from each other
+  for(let i=0;i<flakes.length;i++){const a=flakes[i];if(a.dying||(a.kind==='mini'&&a.t<1.5))continue;
+    for(let j=i+1;j<flakes.length;j++){const b=flakes[j];if(b.dying||(b.kind==='mini'&&b.t<1.5))continue;
+      let min=(a.size+b.size)*1.5+50;if(a.kind!=='muted'&&b.kind!=='muted')min*=2.2;
+      const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1;
+      if(d<min){const f=(1-d/min)*40*dt,nx=dx/d,ny=dy/d;a.x-=nx*f;b.x+=nx*f;a.y-=ny*f*.5;b.y+=ny*f*.5}}}
+  for(const f of flakes){if(f.kind==='mini')continue;if(f.x<f.size)f.x+=25*dt;else if(f.x>W-f.size)f.x-=25*dt}
+  flakes.sort((a,b)=>a.depth-b.depth);
+  for(const f of flakes){
+    if(f.kind==='mini'){const k=Math.pow(.94,dt*60);f.vx*=k;f.vy=f.vy0+(f.vy-f.vy0)*k}
+    f.t+=dt;f.x+=(f.vx||0)*dt;f.y+=f.vy*dt;f.rot+=f.vr*dt;
+    const dx=Math.sin(f.t*f.swf*2+f.ph)*f.sway;f.x+=(dx-(f.dx||0));f.dx=dx;
+    let s=1,a=1;
+    if(!f.dying&&snowBase>H*.04&&f.y>H-snowAt(f.x)+f.size*.3){f.dying=1;f.land=1;addLump(f.x,f.size*.35)}
+    if(f.land){f.dying+=dt*1.2;a=Math.max(0,2-f.dying);f.vy*=.9}
+    else if(f.dying){f.dying+=dt*(f.kind==='muted'?2.2:6);a=Math.max(0,2-f.dying);s=f.kind==='muted'?1-(f.dying-1)*.6:1+(f.dying-1)*.8}
+    if(f.kind==='rainbow'){const k=(f.t*1.2+f.ph)%12;f.art=f.arts[Math.floor(k)];f.hue=[Math.floor(k)*30,100,65]}
+    if(f.kind!=='muted'&&!f.dying){
+      const pulse=.55+.45*Math.sin(f.t*2.4+f.ph);
+      if(f.kind==='angel'){const hy=f.y-f.size*1.35;ctx.save();ctx.strokeStyle=`rgba(255,226,140,${.55+.35*pulse})`;ctx.lineWidth=2.2;ctx.shadowColor='#ffe58a';ctx.shadowBlur=10;
+        ctx.beginPath();ctx.ellipse(f.x,hy,f.size*.5,f.size*.14,0,0,7);ctx.stroke();ctx.restore()}
+      const R=f.size*(f.kind==='glow'||f.kind==='angel'?2.6:2.0),gr=ctx.createRadialGradient(f.x,f.y,0,f.x,f.y,R);
+      gr.addColorStop(0,f.kind==='angel'?`rgba(255,250,230,${.4*pulse})`:hsl(f.hue[0],100,f.kind==='glow'?85:65,.32*pulse));gr.addColorStop(1,hsl(f.hue[0],100,70,0));
+      ctx.globalCompositeOperation='lighter';ctx.fillStyle=gr;ctx.beginPath();ctx.arc(f.x,f.y,R,0,7);ctx.fill();ctx.globalCompositeOperation='source-over';
+    }
+    ctx.save();ctx.globalAlpha=a*(f.kind==='muted'?.75+.25*f.depth:1);ctx.translate(f.x,f.y);ctx.rotate(f.rot);ctx.scale(s,s);
+    ctx.drawImage(f.art.c,-f.art.dim/2,-f.art.dim/2,f.art.dim,f.art.dim);ctx.restore();
+  }
+  flakes=flakes.filter(f=>f.y<H+f.size*3&&!(f.dying&&f.dying>=2));
+  updateSnow(dt);drawSnow(now);
+  // blooms
+  ctx.globalCompositeOperation='lighter';
+  for(const b of blooms){
+    b.age+=dt;const k=b.age/b.life,e=1-Math.pow(1-Math.min(1,k),3),R=Math.max(1,b.max*e),al=(1-k);
+    const gr=ctx.createRadialGradient(b.x,b.y,0,b.x,b.y,R);
+    gr.addColorStop(0,`rgba(255,255,255,${(b.soft?.5:.9)*al})`);gr.addColorStop(.18,hsl(b.h,100,80,(b.soft?.25:.55)*al));gr.addColorStop(1,hsl(b.h,100,70,0));
+    ctx.fillStyle=gr;ctx.beginPath();ctx.arc(b.x,b.y,R,0,7);ctx.fill();
+    if(!b.soft){ctx.save();ctx.translate(b.x,b.y);ctx.rotate(b.rot+b.age*.4);
+      for(let i=0;i<12;i++){ctx.rotate(Math.PI/6);const L=R*(i%2?.9:1.25);
+        const lg=ctx.createLinearGradient(0,0,0,-L);lg.addColorStop(0,hsl(b.h,100,92,.5*al));lg.addColorStop(1,hsl(b.h,100,80,0));
+        ctx.fillStyle=lg;ctx.beginPath();ctx.moveTo(-R*.025,0);ctx.lineTo(0,-L);ctx.lineTo(R*.025,0);ctx.fill()}
+      ctx.restore()}
+  }
+  blooms=blooms.filter(b=>b.age<b.life);
+  // shooting stars from snow angels
+  for(const c of comets){
+    c.age+=dt;c.x+=c.vx*dt;c.y+=c.vy*dt;c.vx+=Math.sin(c.age*5)*120*dt;
+    for(let i=0;i<4;i++)parts.push({x:c.x+rnd(-4,4),y:c.y+rnd(-4,4),vx:rnd(-25,25),vy:rnd(-10,30),g:18,drag:.96,life:rnd(.9,1.8),age:0,r:rnd(.8,2.2),h:Math.random()<.5?48:210,s:Math.random()<.5?100:30,l:rnd(82,96),glow:true,tw:true});
+    const R=c.size*1.6,gr=ctx.createRadialGradient(c.x,c.y,0,c.x,c.y,R);
+    gr.addColorStop(0,'rgba(255,255,255,.95)');gr.addColorStop(.3,'rgba(255,240,190,.45)');gr.addColorStop(1,'rgba(255,230,160,0)');
+    ctx.fillStyle=gr;ctx.beginPath();ctx.arc(c.x,c.y,R,0,7);ctx.fill();
+  }
+  comets=comets.filter(c=>c.age<c.life&&c.y>-60);
+  // particles
+  for(const p of parts){
+    p.age+=dt;p.px=p.x;p.py=p.y;p.vx*=Math.pow(p.drag,dt*60);p.vy=p.vy*Math.pow(p.drag,dt*60)+p.g*dt;p.x+=p.vx*dt;p.y+=p.vy*dt;
+    let al=1-p.age/p.life;if(p.tw&&p.age>p.life*.5)al*=Math.random()<.5?.25:1;
+    if(p.trail){ctx.strokeStyle=hsl(p.h,p.s,p.l,al);ctx.lineWidth=p.r;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(p.x-p.vx*.06,p.y-p.vy*.06);ctx.lineTo(p.x,p.y);ctx.stroke()}
+    else{ctx.fillStyle=hsl(p.h,p.s,p.l,al*(p.glow?1:.7));ctx.beginPath();ctx.arc(p.x,p.y,p.r*(p.glow?1:1-p.age/p.life*.5),0,7);ctx.fill()}
+  }
+  parts=parts.filter(p=>p.age<p.life);
+  if(flash>0){ctx.fillStyle=`rgba(220,225,255,${flash*.35})`;ctx.fillRect(0,0,W,H);flash=Math.max(0,flash-dt*.9)}
+  ctx.globalCompositeOperation='source-over';
+  requestAnimationFrame(frame);
+}
+addEventListener('resize',resize);
+resize();requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
